@@ -1,4 +1,3 @@
-
 package com.nutria.app;
 
 import android.Manifest;
@@ -11,6 +10,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
@@ -22,8 +22,10 @@ public class MainActivity extends Activity {
     private static final int PERMISSION_REQUEST = 44;
     private static final int NOTIFICATION_REQUEST = 45;
     private static final int FILE_CHOOSER_REQUEST = 46;
+    private static final int CAMERA_REQUEST = 47;
 
     private ValueCallback<Uri[]> filePathCallback;
+    private PermissionRequest pendingWebPermission;
 
     @Override
     public void onCreate(Bundle state) {
@@ -34,6 +36,7 @@ public class MainActivity extends Activity {
 
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
+        webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
 
         webView.setWebViewClient(new WebViewClient());
 
@@ -70,6 +73,49 @@ public class MainActivity extends Activity {
                 }
 
                 return true;
+            }
+
+            // Cámara propia de la app: la página web pide la cámara en vivo
+            // y acá se le concede, siempre que el teléfono ya tenga el permiso.
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    boolean pideCamara = false;
+                    for (String recurso : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(recurso)) {
+                            pideCamara = true;
+                        }
+                    }
+
+                    // Solo se concede a la página local de la propia app.
+                    boolean origenPropio = "file".equals(request.getOrigin().getScheme());
+
+                    if (!pideCamara || !origenPropio) {
+                        request.deny();
+                        return;
+                    }
+
+                    if (Build.VERSION.SDK_INT < 23 ||
+                            checkSelfPermission(Manifest.permission.CAMERA)
+                                    == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(new String[]{
+                                PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                        });
+                    } else {
+                        pendingWebPermission = request;
+                        requestPermissions(
+                                new String[]{Manifest.permission.CAMERA},
+                                CAMERA_REQUEST
+                        );
+                    }
+                });
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingWebPermission == request) {
+                    pendingWebPermission = null;
+                }
             }
         });
 
@@ -136,7 +182,21 @@ public class MainActivity extends Activity {
                 permissions,
                 results
         );
-        // El servicio se inicia cuando el usuario toca Iniciar dentro de NUTRIA.
+
+        if (requestCode == CAMERA_REQUEST && pendingWebPermission != null) {
+            boolean concedido = results.length > 0 &&
+                    results[0] == PackageManager.PERMISSION_GRANTED;
+
+            if (concedido) {
+                pendingWebPermission.grant(new String[]{
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                });
+            } else {
+                pendingWebPermission.deny();
+            }
+            pendingWebPermission = null;
+        }
+        // El servicio de pasos se inicia cuando el usuario toca Iniciar dentro de NUTRIA.
     }
 
     private boolean hasActivityPermission() {
